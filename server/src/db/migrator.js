@@ -2,8 +2,9 @@ import Database from 'better-sqlite3';
 import { engineOf } from './knex.js';
 import { legacySchema, legacyMigrate } from './legacy-migrate.js';
 import * as baseline from './migrations/001_baseline.js';
+import * as hardening from './migrations/002_memory_and_mcp_hardening.js';
 
-const MIGRATIONS = { '001_baseline': baseline }; // add new schema changes here, in order
+const MIGRATIONS = { '001_baseline': baseline, '002_memory_and_mcp_hardening': hardening }; // add new schema changes here, in order
 
 const migrationSource = {
   getMigrations: async () => Object.keys(MIGRATIONS),

@@ -1,6 +1,6 @@
 import { sqlDb } from './db-sql.js';
 import { describe, it, expect } from 'vitest';
-import { freshDb, createApp, login, makeRole, addProvider, fakeAdapterFactory } from './helpers.js';
+import { freshDb, createApp, login, makeRole, addProvider, fakeAdapterFactory, confirmPendingMemory } from './helpers.js';
 
 import { DEFAULT_CHAT_PROMPT, DEFAULT_GENERAL_PROMPT } from '../src/agent/prompts.js';
 
@@ -60,6 +60,7 @@ describe('chat tabs', async () => {
       expect(seen.at(-1).tools).toEqual(expect.arrayContaining(['save_memory', 'read_memory']));
       expect(res.body).toContain('memory_saved');
       expect(res.body).toContain(`Likes ${chatType}`);
+      await confirmPendingMemory(u); // a suggestion is used only once the user keeps it
     }
     await chat(u, { chatType: 'general', message: 'again' });
     expect(seen.at(-1).system).toContain('- Likes general');

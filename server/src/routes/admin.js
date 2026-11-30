@@ -16,6 +16,7 @@ import { revokeUserSessions } from '../auth/session.js';
 import { sanitizeSvg } from '../svg.js';
 import { terminals } from '../terminal/manager.js';
 import { kernels } from '../terminal/kernel.js';
+import { sandboxKind } from '../terminal/sandbox.js';
 import { encrypt } from '../crypto.js';
 import { assertSafeUrl } from '../net-guard.js';
 import { runWebSearch, searchBackend } from '../websearch.js';
@@ -131,6 +132,8 @@ export function adminRouter({ webSearch = {} } = {}) {
   // exec-mode changes enable a shell on the host: require step-up + audit explicitly.
   route.put('/admin/general/exec-mode', { perm: 'settings.write', stepup: true }, async (req, res) => {
     const { execMode } = validate(z.object({ execMode: z.enum(['files_only', 'workspace_shell']) }), req.body);
+    // A shell that is not confined to its project would expose the server's data: refuse unless a sandbox exists or the deployer accepted the risk.
+    if (execMode === 'workspace_shell' && sandboxKind() === 'none' && process.env.SHELL_UNSANDBOXED !== '1') fail(409, 'no_sandbox', { message: 'Shell mode needs a sandbox on this server (bubblewrap on Linux, or macOS sandbox-exec). None was found, so shell commands would have full access to the server data. Install one, or set SHELL_UNSANDBOXED=1 to accept that.' });
     const before = getSettings('general');
     await saveSettings('general', { ...before, execMode });
     await audit(actor(req), 'settings.exec_mode', execMode, { from: before.execMode });

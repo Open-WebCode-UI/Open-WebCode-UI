@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import MessageInput from './MessageInput.jsx';
-import { Box, Stack, ToggleButton, ToggleButtonGroup, TextField, IconButton, Typography, Paper, Chip, Button, Alert, CircularProgress, Dialog, DialogTitle, DialogContent, DialogActions, Tooltip } from '@mui/material';
+import { Box, Stack, ToggleButton, ToggleButtonGroup, TextField, IconButton, Typography, Paper, Chip, Button, Alert, CircularProgress, Dialog, DialogTitle, DialogContent, DialogActions, Tooltip, FormControlLabel, Switch } from '@mui/material';
 import MemoryIcon from '@mui/icons-material/PsychologyAltOutlined';
 import { useTheme } from '@mui/material/styles';
 import SendIcon from '@mui/icons-material/Send';
@@ -39,7 +39,11 @@ const modeSx = (color) => ({ '&.Mui-selected, &.Mui-selected:hover': { bgcolor: 
 import { useExerciseRules } from '../exerciseRules.js';
 
 export default function AgentPanel({ project, onFileChanged, onCheckpoint, onCommand, onOpenCheckpoint, onOpenImage }) {
-  const { can, config } = useAuth();
+  const { can, config, user } = useAuth();
+  // Auto mode: in Act, a separate reviewer rates each command and file change; low risk runs without asking, high risk is blocked.
+  // Starts from the user's profile setting, and can be changed per session here.
+  const [autoOn, setAutoOn] = useState(!!user?.preferences?.autoApprove?.enabled);
+  const autoThresholds = user?.preferences?.autoApprove;
   const pid = project?.id;
   const rules = useExerciseRules(project?.id); // a course exercise's rules, if this workspace belongs to one
   const canAct = can('agent.act') && !rules?.locked && rules?.mode !== 'plan';
@@ -77,7 +81,7 @@ export default function AgentPanel({ project, onFileChanged, onCheckpoint, onCom
     pinned.current = true; setAtBottom(true); // sending a message always returns to the live end of the conversation
     const files = text.trim() && !resume ? att.items : [];
     if (files.length) att.clear();
-    return sessions.send(pid, { text, mode: turnMode, plan, modelId, thinking: thinkingOn, effort, webSearch: s.webSearch, resume, attachments: files });
+    return sessions.send(pid, { text, mode: turnMode, plan, modelId, thinking: thinkingOn, effort, webSearch: s.webSearch, autoApprove: autoOn, resume, attachments: files });
   };
   // Changing mode acts on whatever is in the message box straight away; with a pending plan (or a confirmed recommendation)
   // and an empty box, switching to Act simply starts the work, so the user need not type an acknowledgment.
@@ -133,6 +137,14 @@ export default function AgentPanel({ project, onFileChanged, onCheckpoint, onCom
         <ModelPicker models={models} value={modelId} onChange={chooseModel} defaults={defaults} kinds={['plan', 'act']} busy={busy} sx={{ flexGrow: 1, height: 36 }}
           effort={effort} onEffort={(v) => { setEffort(v); rememberEffort(v); }} thinking={thinking} onThinking={(v) => { setThinking(v); rememberThinking(v); }}
           extra={<WebSearchToggle value={s.webSearch} disabled={busy} onChange={(v) => sessions.setWebSearch(pid, v)} />} />
+        {mode === 'act' && (
+          <Tooltip title={autoOn
+            ? `Auto review on: commands and file changes are rated. Risk under ${autoThresholds?.allowBelow ?? 20} runs; ${autoThresholds?.rejectAtOrAbove ?? 80} or more is blocked; anything between asks you. Thresholds are in Profile.`
+            : 'Auto review off: every command and file change asks you first.'}>
+            <FormControlLabel sx={{ mr: 0 }} control={<Switch size="small" checked={autoOn} disabled={busy} onChange={(e) => setAutoOn(e.target.checked)} inputProps={{ 'aria-label': 'Auto review' }} />}
+              label={<Typography variant="body2">Auto review</Typography>} />
+          </Tooltip>
+        )}
         {can('memory.use') && <Tooltip title="Memory: what the agent remembers"><span><IconButton size="small" aria-label="Memory" disabled={!project} onClick={() => setMemoryOpen(true)}><MemoryIcon /></IconButton></span></Tooltip>}
       </Stack>
       {rules && (

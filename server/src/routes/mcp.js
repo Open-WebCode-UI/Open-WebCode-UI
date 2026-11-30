@@ -4,19 +4,18 @@ import { defineRoutes, fail, validate, z } from '../http.js';
 import { audit } from '../audit.js';
 import { assertSafeUrl } from '../net-guard.js';
 import { dto, userMcpAllowed, createServer, updateServer, deleteServer, listForUser, setUserDisabled } from '../mcp/store.js';
-import { openToolset } from '../mcp/runtime.js';
+import { discoverTools, toolHash, policyFor, parsePins } from '../mcp/runtime.js';
 
 const name = z.string().min(1).max(24);
 const url = z.string().min(1).max(1000);
 const headers = z.record(z.string(), z.string()).optional();
+const MAX_TOOLS_PER_SERVER = 50;
 
-// Opens a connection, lists the tools, closes. Never echoes credentials; messages are the client's own short, safe strings.
+// Lists a server's tools for the signed-in user's test button. Never echoes credentials; messages are the client's own short, safe strings.
 async function probe(row, deps) {
-  const ts = await openToolset(row.user_id ?? 0, { servers: [{ ...row }], deps });
-  try {
-    if (ts.problems.length) return { ok: false, error: ts.problems[0].error };
-    return { ok: true, tools: [...ts.defs.values()].map((d) => ({ name: d.tool, description: d.description.replace(/^\[MCP server "[^"]*"\] /, '').slice(0, 200), readOnly: !d.mutating })) };
-  } finally { await ts.close(); }
+  const d = await discoverTools(row, deps);
+  if (!d.ok) return { ok: false, error: d.error };
+  return { ok: true, tools: d.tools.map((t) => { const policy = policyFor(row, t); return { name: t.name, description: String(t.description || t.title || t.name).slice(0, 200), readOnly: policy === 'read', ...(row.scope === 'tenant' ? { approved: policy !== null } : {}) }; }) };
 }
 
 export function mcpRouter({ deps = {} } = {}) {
@@ -77,6 +76,8 @@ export function mcpRouter({ deps = {} } = {}) {
     const b = validate(tenantBody.partial(), req.body);
     await checkTenantUrl(b.url ?? s.url, b.allowPrivate ?? !!s.allow_private);
     const out = await updateServer(s, b);
+    // A different address is a different server: the tools approved for the old one do not carry over.
+    if (b.url && b.url !== s.url) await getKnex()('mcp_servers').where({ id: s.id }).update({ tool_pins: null });
     await audit(req.user.id, 'mcp.tenant.update', out.row.name, { fields: Object.keys(b).filter((k) => k !== 'headers'), headersChanged: b.headers !== undefined });
     res.json({ ...dto(out.row), headersCleared: out.headersCleared });
   });
@@ -88,6 +89,43 @@ export function mcpRouter({ deps = {} } = {}) {
     const s = await row(req.params.id); if (s.scope !== 'tenant') fail(404, 'not_found');
     await checkTenantUrl(s.url, !!s.allow_private);
     res.json(await probe(s, deps));
+  });
+
+  // Tool approval for an organization server. Lists the tools as the server describes them now, with the status of each against what
+  // an administrator approved: "new" (never approved), "approved", or "changed" (its definition differs from the approved one, so it is not offered).
+  route.get('/admin/mcp-servers/:id/tools', 'mcp.read', async (req, res) => {
+    const s = await row(req.params.id); if (s.scope !== 'tenant') fail(404, 'not_found');
+    await checkTenantUrl(s.url, !!s.allow_private);
+    const d = await discoverTools(s, deps);
+    if (!d.ok) return res.json({ ok: false, error: d.error });
+    const pins = parsePins(s), present = new Set(d.tools.map((t) => t.name));
+    res.json({
+      ok: true,
+      tools: d.tools.map((t) => {
+        const pin = pins[t.name], hash = toolHash(t);
+        return { name: t.name, description: String(t.description || t.title || '').slice(0, 300), hash, status: !pin ? 'new' : pin.hash === hash ? 'approved' : 'changed', policy: pin?.policy ?? null, claimsReadOnly: t.annotations?.readOnlyHint === true };
+      }),
+      gone: Object.keys(pins).filter((n) => !present.has(n)),
+    });
+  });
+  // Saves the approval. Each tool comes with the hash the administrator reviewed; if the live definition differs, nothing is saved.
+  route.put('/admin/mcp-servers/:id/tools', { perm: 'mcp.write', stepup: true }, async (req, res) => {
+    const s = await row(req.params.id); if (s.scope !== 'tenant') fail(404, 'not_found');
+    await checkTenantUrl(s.url, !!s.allow_private);
+    const b = validate(z.object({ tools: z.array(z.object({ name: z.string().min(1).max(200), hash: z.string().regex(/^[0-9a-f]{64}$/), policy: z.enum(['read', 'write']) })).max(MAX_TOOLS_PER_SERVER) }), req.body);
+    const d = await discoverTools(s, deps);
+    if (!d.ok) fail(502, 'discovery_failed', { message: d.error });
+    const live = new Map(d.tools.map((t) => [t.name, t]));
+    const pins = {};
+    for (const t of b.tools) {
+      const cur = live.get(t.name);
+      if (!cur || toolHash(cur) !== t.hash) fail(409, 'tools_changed', { message: `"${t.name}" changed or disappeared since you reviewed it. Reload the list and review it again.` });
+      pins[t.name] = { hash: t.hash, policy: t.policy };
+    }
+    await getKnex()('mcp_servers').where({ id: s.id }).update({ tool_pins: Object.keys(pins).length ? JSON.stringify(pins) : null });
+    const read = b.tools.filter((t) => t.policy === 'read').length;
+    await audit(req.user.id, 'mcp.tenant.tools', s.name, { approved: b.tools.length, read, write: b.tools.length - read });
+    res.json({ ok: true, approved: b.tools.length });
   });
   return r;
 }

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { loadPty } from './pty.js';
+import { confine } from './sandbox.js';
 
 const MAX_BUFFER = 200_000;                       // scrollback replayed to a newly attached viewer
 const ANSI = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][A-Za-z0-9]|\x1b[=>]|\r(?!\n)/g;
@@ -16,7 +17,8 @@ export class TerminalSession {
   constructor({ id, userId, projectId, kind, cwd, cols = 100, rows = 28 }, ptyApi = loadPty()) {
     Object.assign(this, { id, userId, projectId, kind, cwd, cols, rows, subs: new Set(), buffer: '', exited: false, exitCode: null, createdAt: Date.now(), lastActive: Date.now(), queue: Promise.resolve(), quiet: false });
     const sh = kind === 'agent' ? { file: '/bin/sh', args: [], env: { PS1: '', PS2: '' } } : userShell();
-    this.pty = ptyApi.spawn(sh.file, sh.args, { name: 'xterm-256color', cols, rows, cwd, env: { ...baseEnv(cwd), ...sh.env } });
+    const run = confine(sh.file, sh.args, cwd); // every shell, agent's or user's, is confined to the project folder (throws NoSandbox if it cannot be)
+    this.pty = ptyApi.spawn(run.file, run.args, { name: 'xterm-256color', cols, rows, cwd, env: { ...baseEnv(cwd), ...sh.env } });
     this.pty.onData((d) => this.#data(d));
     this.dataTaps = new Set(); this.exitHooks = new Set();
     this.pty.onExit(({ exitCode }) => { this.exited = true; this.exitCode = exitCode; this.#emit({ type: 'exit', code: exitCode }); for (const h of [...this.exitHooks]) h(exitCode); });

@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { confine } from './sandbox.js';
 
 // A tiny notebook "kernel": one long-lived `python3` per (user, project, notebook), so variables and imports carry from one cell to the
 // next. It needs only Python 3 on the server (no Jupyter / ipykernel). The driver below reads one JSON request per line on stdin and
@@ -87,7 +88,8 @@ const baseEnv = (cwd) => ({ PATH: process.env.PATH, HOME: cwd, LANG: process.env
 export class KernelSession {
   constructor({ cwd, python = 'python3', killAfterMs = 3000 }) {
     Object.assign(this, { cwd, dead: false, current: null, queue: Promise.resolve(), lastActive: Date.now(), killAfterMs, seq: 0 });
-    this.child = spawn(python, ['-u', '-c', DRIVER], { cwd, env: baseEnv(cwd), stdio: ['pipe', 'pipe', 'pipe', 'pipe'] });
+    const c = confine(python, ['-u', '-c', DRIVER], cwd); // notebook code runs confined to the project, like the shells
+    this.child = spawn(c.file, c.args, { cwd, env: baseEnv(cwd), stdio: ['pipe', 'pipe', 'pipe', 'pipe'] });
     let buf = ''; this.child.stdio[3].setEncoding('utf8').on('data', (d) => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { const l = buf.slice(0, i); buf = buf.slice(i + 1); try { this.#event(JSON.parse(l)); } catch { /* not ours */ } } });
     // Output from child processes the cell starts (os.system, subprocess) bypasses sys.stdout.
     this.child.stdout.setEncoding('utf8').on('data', (t) => this.#event({ t: 'stream', name: 'stdout', text: t }));

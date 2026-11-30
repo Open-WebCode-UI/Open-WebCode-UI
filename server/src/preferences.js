@@ -1,7 +1,8 @@
 import { z } from 'zod';
+import { autoApproveSchema, DEFAULT_AUTO_APPROVE } from './agent/classifier.js';
 
 // autoCompact: summarize a chat session on its own when its context is over 80% full (the same setting as /auto-compact).
-export const DEFAULT_PREFERENCES = { colorMode: null, fontScale: 100, reduceMotion: false, highContrast: false, underlineLinks: false, autoCompact: false, customEditorThemes: [] };
+export const DEFAULT_PREFERENCES = { colorMode: null, fontScale: 100, reduceMotion: false, highContrast: false, underlineLinks: false, autoCompact: false, customEditorThemes: [], autoApprove: DEFAULT_AUTO_APPROVE };
 
 // A user's own code editor theme (see web/src/components/ide/editorThemes.js). Every field is required, so the editor always sends the whole theme.
 const HEX = z.string().regex(/^#[0-9a-fA-F]{6}$/);
@@ -22,6 +23,7 @@ export const prefSchema = z.object({
   highContrast: z.boolean(),
   underlineLinks: z.boolean(),
   autoCompact: z.boolean(),
+  autoApprove: autoApproveSchema, // auto mode: the permission reviewer's enable switch and thresholds (see agent/classifier.js)
   customEditorThemes: z.array(customThemeSchema).max(20).refine((list) => new Set(list.map((t) => t.id)).size === list.length, 'Theme ids must be unique'),
 }).strict();
 

@@ -3,7 +3,7 @@ import { getKnex } from '../db/index.js';
 import { defineRoutes, fail, validate, z } from '../http.js';
 import { audit } from '../audit.js';
 import { getProject } from './projects.js';
-import { memoryAllowed, userMemoryOn, projectMemoryOn, listEntries, addEntry, updateEntry, deleteEntry, clearEntries, MAX_TEXT } from '../memory.js';
+import { memoryAllowed, userMemoryOn, projectMemoryOn, listAllEntries, addEntry, updateEntry, confirmEntry, deleteEntry, clearEntries, MAX_TEXT } from '../memory.js';
 
 export function memoryRouter() {
   const r = express.Router();
@@ -15,8 +15,8 @@ export function memoryRouter() {
     const p = await projectOf(req, req.query.projectId);
     res.json({
       allowed: memoryAllowed(), maxText: MAX_TEXT,
-      user: { enabled: await userMemoryOn(req.user.id), entries: await listEntries(req.user.id, null) },
-      ...(p ? { project: { id: p.id, name: p.name, enabled: await projectMemoryOn(p.id), entries: await listEntries(req.user.id, p.id) } } : {}),
+      user: { enabled: await userMemoryOn(req.user.id), entries: await listAllEntries(req.user.id, null) },
+      ...(p ? { project: { id: p.id, name: p.name, enabled: await projectMemoryOn(p.id), entries: await listAllEntries(req.user.id, p.id) } } : {}),
     });
   });
   route.put('/memory/settings', 'memory.use', async (req, res) => {
@@ -32,6 +32,12 @@ export function memoryRouter() {
     const e = await addEntry(req.user.id, p ? p.id : null, b.text, 'user');
     await audit(req.user.id, 'memory.add', b.scope, { projectId: p?.id });
     res.status(201).json(e);
+  });
+  // The user approves a note the agent suggested. Only then does the agent use it.
+  route.post('/memory/entries/:id/confirm', 'memory.use', async (req, res) => {
+    await confirmEntry(req.user.id, Number(req.params.id));
+    await audit(req.user.id, 'memory.confirm', req.params.id);
+    res.json({ ok: true });
   });
   route.put('/memory/entries/:id', 'memory.use', async (req, res) => {
     const { text } = validate(z.object({ text: z.string().max(5000) }), req.body);

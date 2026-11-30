@@ -125,7 +125,9 @@ function handle(pid, ev, project = pid) {
     case 'conclusion': push(pid, { kind: 'conclusion', c: ev }); break;
     case 'mode_request': push(pid, { kind: 'mode_request', to: ev.to, reason: ev.reason, state: 'pending' }); break;
     case 'mode_changed': upd(pid, { mode: ev.to }); push(pid, { kind: 'mode_changed', reason: ev.reason }); break;
-    case 'approval': approvals.push({ id: ev.id, command: ev.command, agent: ev.agent }); break;
+    case 'approval': approvals.push({ id: ev.id, command: ev.command, agent: ev.agent, kind: ev.kind, review: ev.review, provenance: ev.provenance }); break;
+    // Auto mode let an action through without asking. Shown so the user can see what ran on their behalf.
+    case 'auto_review': push(pid, { kind: 'notice', text: `Auto mode allowed a ${ev.kind} (risk ${ev.score}/100${ev.tool ? `, ${ev.tool}` : ''}).` }); break;
     case 'question': upd(pid, { question: { id: ev.id, question: ev.question, options: ev.options || [], multiple: !!ev.multiple } }); break;
     case 'context': upd(pid, { context: { tokens: ev.tokens, limit: ev.limit, pct: ev.pct, level: ev.level } }); break;
     case 'compacting': push(pid, { kind: 'compacting' }); break;
@@ -156,14 +158,14 @@ export const sessions = {
   clearQuestion: (pid) => upd(pid, { question: null }),
 
   // Starts a turn. The returned promise resolves when the stream ends; the session keeps updating even if no component is mounted.
-  async send(pid, { text, mode, plan = '', modelId, thinking, effort, webSearch, resume = false, attachments = [] }) {
+  async send(pid, { text, mode, plan = '', modelId, thinking, effort, webSearch, autoApprove, resume = false, attachments = [] }) {
     const s = read(pid);
     if (s.busy || !text.trim()) return false;
     upd(pid, { items: read(pid).items.filter((x) => x.kind !== 'stopped'), busy: true, phase: { name: 'sending', since: Date.now() }, mode, draft: '', error: '', ...(modelId ? { modelId } : {}), ...(mode === 'act' ? { pendingPlan: '' } : {}) });
     push(pid, { kind: 'user', text, ...(attachments.length ? { attachments: attachments.map((a) => ({ name: a.name, kind: a.kind })) } : {}) });
     const ctl = new AbortController(), turn = { key: pid }; aborts.set(pid, ctl); holders.set(pid, turn);
     try {
-      await streamPost('/api/agent/turn', { projectId: pid, conversationId: read(pid).convId ?? undefined, message: text, mode, modelId: modelId || undefined, approvedPlan: plan || undefined, thinking, effort, webSearch, resume: resume || undefined, attachments: attachments.length ? attachments.map((a) => a.id) : undefined }, (ev) => handle(turn.key, ev, pid), ctl.signal);
+      await streamPost('/api/agent/turn', { projectId: pid, conversationId: read(pid).convId ?? undefined, message: text, mode, modelId: modelId || undefined, approvedPlan: plan || undefined, thinking, effort, webSearch, ...(mode === 'act' && autoApprove !== undefined ? { autoApprove: !!autoApprove } : {}), resume: resume || undefined, attachments: attachments.length ? attachments.map((a) => a.id) : undefined }, (ev) => handle(turn.key, ev, pid), ctl.signal);
     } catch (e) {
       if (e.name === 'AbortError') push(turn.key, { kind: 'stopped' });
       else push(turn.key, { kind: 'error', text: e.body?.error === 'no_model_available' ? 'No AI model is available. Ask an administrator to configure one.' : e.body?.error === 'session_busy' ? 'This session is already running a turn.' : e.body?.permission ? `Missing permission: ${e.body.permission}` : e.body?.message || 'Request failed' });

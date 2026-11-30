@@ -185,8 +185,8 @@ You remain responsible for the work, whoever writes it. Follow these habits:
 - **Review every change.** Read the diff and run the tests. Compare with a [checkpoint](#checkpoints) when something looks wrong.
 - **Keep secrets out.** Don't paste passwords, API keys, or sensitive data. Your administrator can tell you what data can go into what models or providers.
 - **Verify new names.** Check that any library, command, or setting you don't recognize exists. Models sometimes invent them.
-- **Watch for hidden instructions.** Files, web pages, and tool results can contain text that tries to steer the agent. If it does something unrelated to your request, select **Stop**.
-- **Approve only commands you understand.** Nothing runs until you select **Allow**. If you don't understand a command, select **Deny** and ask the agent to explain it.
+- **Watch for hidden instructions.** Files, web pages, and tool results can contain text that tries to steer the agent. The app passes that output to the agent as data, not as instructions, and shows what it read with each approval. If the agent does something unrelated to your request, select **Stop**.
+- **Approve only commands you understand.** Nothing runs until you select **Allow**, unless [auto review](#auto-review) has already rated the command low. If you don't understand a command, select **Deny** and ask the agent to explain it.
 - **Work in small steps.** Request one change at a time and commit when it works.
 - **Start in Plan mode** for unfamiliar tasks or important code.
 
@@ -248,6 +248,8 @@ Open **Git**, write a message, and commit all changes. The app starts a reposito
 Enter the remote's \`https\` URL, the branch, and an access token. The token goes straight to Git and the app never saves it.
 
 The agent's checkpoints live in a separate hidden repository, so they never touch your own Git history.
+
+If a project's Git settings name programs that Git would run (for example \`core.fsmonitor\` or a diff driver), the app refuses to use Git there and names the setting. Remove that line from the repository's config files, then try again. Git runs inside the same sandbox as the agent's shell, and that sandbox can't change the repository's config or hooks.
 
 ## Access tokens
 
@@ -372,7 +374,9 @@ Treat an attached file like anything you paste: leave out secrets.` },
 
 The agent reads your notes at the start of each session, so you don't repeat yourself. It forgets the conversation itself when you start a new session.
 
-When the agent saves a note, a "Remembered" tag appears in the conversation. You can read, edit, add, delete, or clear every note at any time. Notes never include secrets, and they never override your request or the platform's safety rules.
+When the agent suggests a note, it appears in **Memory** with a **Waiting for you** tag. The agent doesn't use it until you choose **Keep**. A suggestion you ignore expires after 30 days. Notes the agent suggests can't hold instructions, commands, or links, so add those yourself if you need them. You can read, edit, add, delete, or clear every note at any time. Notes never include secrets, and they never override your request or the platform's safety rules.
+
+If a note's stored record no longer matches the text the app wrote (for example, someone edited it outside the app), it shows **Failed check** and the agent never uses it. Delete it.
 
 An administrator can turn memory off for everyone.` },
 
@@ -413,7 +417,7 @@ Hover over it to see why. Either you turned web search off in your profile, an a
 
 - Open **Profile → MCP servers**. Your organization's servers show first. Switch any off for yourself with **Use**.
 - Add your own with **Add server** (needs permission). Give it a name, a public https address, and any sign-in headers. Press **Test** to see its tools. A list of tools means success. An error usually means a wrong address or token.
-- Plan mode only gets tools marked read-only. In Act mode the agent asks you before each call to any other tool.
+- Plan mode only gets tools your administrator marked as read. In Act mode the agent asks you before each call to a tool marked as write.
 
 Your sign-in headers stay encrypted and hidden. Connect only to servers you trust, because their results reach the agent.` },
 
@@ -450,17 +454,18 @@ A live, read-only view of the shell the agent uses. It remembers \`cd\` and expo
 
 ## Your terminal and the agent's shell
 
-They are separate. Commands you type in the **Terminal** tab run at once, with no approval, because you typed them. Commands the agent wants to run always wait for your answer.
+They are separate. Commands you type in the **Terminal** tab run at once, with no approval, because you typed them. Commands the agent wants to run wait for your answer, unless [auto review](#auto-review) is on and rates them low.
 
 ## Allow or deny
 
-Before the agent runs any command, a prompt shows the exact command with **Allow** and **Deny** buttons. It appears in the chat and in the terminal panel, and answering in one place clears it from the other. Nothing runs until you press **Allow**. If you don't answer, the command stays on hold, and stopping the turn cancels it.
+Unless [auto review](#auto-review) allows a command, a prompt shows the exact command with **Allow** and **Deny** buttons. It appears in the chat and in the terminal panel, and answering in one place clears it from the other. Nothing runs until you press **Allow**. If you don't answer, the command stays on hold, and stopping the turn cancels it.
 
 - **Allow** runs the command once. The next command asks again.
 - **Deny** skips the command. The agent is told you said no, and it carries on without it or tries another way.
 - **Several waiting.** If the agent queues more than one, the prompt shows how many more are waiting. You answer them one at a time, oldest first.
 - **Subagents.** A prompt that starts with "Subagent" comes from a helper the agent started. Treat it like any other command.
-- **MCP tools.** A tool from a connected server that can change things asks the same way, every time. Tools the server marks read-only don't ask.
+- **MCP tools.** A tool your administrator marked as write asks the same way, every time. Tools marked as read don't ask. A server's own claim that a tool is read-only doesn't count.
+- **What the agent read.** A prompt can say "Read earlier in this turn". If the agent read web pages, other agents' reports, or tool output first, check the request carefully. That text may have steered it.
 
 ## Add a message with your answer
 
@@ -476,6 +481,42 @@ Type the message first, then press the button. The box clears after each answer.
 Read the whole command, including anything after \`&&\`, \`;\` or \`|\`. Be careful with commands that delete files (\`rm\`), change history (\`git reset\`, \`git push --force\`), install software, or send data over the network. If you aren't sure, deny and ask the agent what the command does and why.
 
 The shell runs as the server's account. Keep secrets out of it, and don't run commands you don't understand.` },
+
+  { id: 'auto-review', group: 'Work with the agent', title: 'Auto review: let low-risk actions run', requires: 'agent.act', body: `
+Auto review is a second opinion on the agent's work. In **Act** mode, a separate reviewer reads each shell command and file change before it runs, and gives it a risk score from 0 (harmless) to 100 (dangerous).
+
+## What happens to each action
+
+Your two thresholds split the scores into three groups:
+- **Below "Run without asking below"** (20 by default): the action runs, and a short note appears in the chat.
+- **At or above "Block at or above"** (80 by default): the action doesn't run. The agent gets the reason and tries a safer way.
+- **In between**: you get the usual prompt, with the score and the reviewer's reason above **Allow** and **Deny**.
+
+Some actions never run quietly. Changes to Git's own files, or to files outside the project, get the highest score and don't run. Changes to CI workflows, Git hooks, environment files, and install scripts always reach you. Deleting a file scores at least 40, so it asks you unless you raise the lower threshold above 40.
+
+## Turn it on
+
+1. Go to **Profile**, then the **Auto review** section. Switch on **Auto review on by default in Act mode**.
+2. In the agent's toolbar, next to the model picker, the **Auto review** switch turns it on or off for the current session. It appears in Act mode.
+
+## Set your thresholds
+
+In **Profile**, drag **Run without asking below** and **Block at or above**. Your choice saves as you let go. The first number must stay below the second. Until it does, a warning appears and nothing saves. **Reset thresholds to 20 and 80** brings back the defaults.
+
+Lower the first number to ask about more actions. Lower the second to block more of them.
+
+## What the reviewer sees
+
+The reviewer sees the exact command, the file path and its new text, and whether the shell runs in its sandbox. It may ask the agent up to two questions about why it wants to run an action. Built-in rules can raise a score but never lower it, so a convincing explanation can't talk a risky command down.
+
+## Limits
+
+- Auto review is a second opinion, not a guarantee. Look at what the agent did, and keep a [checkpoint](#checkpoints) to roll back to.
+- If the reviewer fails or runs out of time, you get the prompt. An error never lets something run quietly.
+- It works only in Act mode, and not in an exercise with course rules.
+
+> [!WARNING]
+> A command the reviewer allows still runs on the server, inside the project's sandbox. The sandbox doesn't limit network access. Read [Terminal and command approval](#terminal) for what the sandbox does and doesn't stop.` },
 
   { id: 'chat', group: 'Work with the agent', title: 'Chat', requires: { any: ['chat.use', 'chat.general.use', 'chat.course.use'] }, body: `
 **Chat** is a plain assistant. It can't see your projects, so paste the code you want help with.
@@ -752,6 +793,8 @@ Standing instructions for Plan mode, Act mode, the Coding chat, and the General 
 
 **MCP servers**, **Memory**, and **Web search.** Shown when your role allows them. These control which extra tools the agent can use, what it remembers about you, and whether the model may search the web.
 
+**Auto review.** If your role lets the agent act, this section sets how much it can do without asking. See [Auto review](#auto-review).
+
 ## Security
 - **Password.** Local accounts change their password here. Your other sessions end when you do.
 - **Authenticator.** Local accounts can set up a new authenticator app and get fresh recovery codes.
@@ -856,10 +899,10 @@ Go to **Admin**, then **General**. Change the fields you need, then select **Sav
 ## Agent execution mode
 Choose one from the **Agent execution mode** list. The change takes effect right away and needs no **Save**.
 - **File tools only (no shell)** is the safe default. The agent can read and edit files but can't run commands.
-- **Server-side workspace with approval-gated shell** lets the agent run commands, one approval at a time. You need the permission to change settings.
+- **Server-side workspace with approval-gated shell** lets the agent run commands inside the project folder, one approval at a time, or with [auto review](#auto-review). Commands run in a sandbox. You need the permission to change settings.
 
 > [!WARNING]
-> Shell commands run as the server's operating-system user. Read [Turn on shell access safely](#admin-shell) before you choose the shell option.
+> Shell commands run as the server's operating-system user, inside a sandbox. Read [Turn on shell access safely](#admin-shell) before you choose the shell option.
 
 Switching back to **File tools only** ends every live shell right away.` },
 
@@ -1050,7 +1093,7 @@ Go to **Admin**, then **MCP servers**.
 2. Enter a **Name** (lowercase letters, digits, and dashes) and the **URL** of a remote server that uses the Streamable HTTP transport.
 3. Add **Authentication headers**, one \`Name: value\` per line. The app stores them encrypted and never shows them again.
 4. Leave **Enabled** on, then select **Save**.
-5. Select **Test** on the server's row to list its tools. Outlined tools are read-only. The others can change things, so the agent needs approval for each call, and they are unavailable in Plan mode.
+5. Select **Tools** on the server's row. The list shows each tool and its status. Choose **Read** or **Write** for the tools you trust, and select **Save approvals**. The agent gets only the tools you approve. If a server later changes a tool, that tool stops until you review and approve it again. Write tools need the user's approval for each call, and they are unavailable in Plan mode.
 
 Everyone gets an organization server unless they switch it off for themselves. At the top of the page, toggle **Allow users to connect their own MCP servers (Profile → MCP servers)** to let people add personal ones. Changes need a recent re-verification.
 
@@ -1136,13 +1179,16 @@ Shell access lets the agent (and users you choose) run commands on the server.
 ## Turn it on
 1. Go to **Admin**, then **General**. In **Agent execution mode**, choose **Server-side workspace with approval-gated shell**. Confirm it's you when asked.
 2. Go to **Admin**, then **Users & roles**, then the **Roles** tab. Select **Edit** on a role and tick \`agent.shell.run\` for roles whose agents may run commands, and \`terminal.use\` for people who may open a terminal. Select **Save**.
-3. Tell users that every agent command needs their **Allow**.
+3. Tell users that agent commands need their **Allow**, unless they turn on [auto review](#auto-review).
+
+## The sandbox
+Every shell and notebook runs inside a sandbox that limits it to its project folder. It can't see the server's data, other users' projects, or the server's own settings file. On macOS the sandbox is the built-in \`sandbox-exec\`. On Linux it's bubblewrap (\`bwrap\`), which your server administrator must install. If the server has neither, the change to shell mode fails, and a message says why.
 
 ## Turn it off
 Go to **Admin**, then **General**, and choose **File tools only (no shell)**. Every live shell ends right away.
 
 > [!DANGER]
-> Shells run as the server's operating-system account and aren't a sandbox. A command can read anything that account can read. Run the app in a container or as a low-privilege user, and grant these permissions only to people you trust.
+> The sandbox doesn't limit network access, so a command can still send data out. Grant these permissions only to people you trust, and keep the server's operating-system account low-privilege.
 
 Shells start with a clean environment, so the server's secrets stay out. Set **Shell timeout (seconds)** and **Shell output cap (bytes)** on the same **General** page.` },
 
@@ -1274,6 +1320,14 @@ The file may exceed the upload limit, or the agent may be working. Wait for it t
 ## The terminal says shell access is off
 
 An administrator has to turn it on and give your role the permission.
+
+## Shell commands fail, or shell mode won't turn on
+
+The server needs a sandbox: bubblewrap on Linux, or the built-in \`sandbox-exec\` on macOS. Ask an administrator to install one. See [Turn on shell access safely](#admin-shell).
+
+## Auto review blocked something I need
+
+Read the reason in the note. If the task really needs that action, ask the agent for a safer way. You can also raise **Block at or above** in your profile, so that actions like this come to you for a decision instead of stopping. See [Auto review](#auto-review).
 
 ## The agent feels slow or forgetful
 

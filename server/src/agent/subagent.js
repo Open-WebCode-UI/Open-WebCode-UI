@@ -42,7 +42,7 @@ export function createSubagentRuntime({ ctx, adapter, model, system, emit, signa
         ...ctx, agentMode: childMode, isSubagent: true, subagents: false, skills: [],
         askUser: undefined, onPlan: undefined, onModeRequest: undefined, onModeChange: undefined, onSkill: undefined,
         onConclude: (c) => { report = c; }, onChange: (p) => wrap({ type: 'file_changed', path: p }), onCheckpoint: (cp) => wrap({ type: 'checkpoint', ...cp }),
-        approve: ctx.approve ? (command) => ctx.approve(command, { agent: label }) : undefined,
+        approve: ctx.approve ? (command, who) => ctx.approve(command, { ...who, agent: label }) : undefined,
       };
       const messages = [{ role: 'user', content: task }];
       const sys = `${DEFAULT_SUBAGENT_PROMPT}${childMode === 'plan' ? PLAN_SAFETY_CLAUSE : ACT_SAFETY_CLAUSE}${effortNote(effort)}`;

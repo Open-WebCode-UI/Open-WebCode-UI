@@ -20,6 +20,8 @@ import { recordCheckpointMarks, loadMessages, persistFrom, touch, estimateTokens
 import { readPreferences } from '../preferences.js';
 import { terminals } from '../terminal/manager.js';
 import { createSubagentRuntime } from '../agent/subagent.js';
+import { createPermissionClassifier } from '../agent/classifier.js';
+import { sandboxKind } from '../terminal/sandbox.js';
 import * as coordination from '../workspace/coordination.js';
 import { openToolset } from '../mcp/runtime.js';
 import { activeScopes, memoryPrompt, memoryContext } from '../memory.js';
@@ -126,6 +128,7 @@ export function agentRouter({ adapterFactory = createAdapter, deps = {} } = {}) 
     const p = pending.get(b.id);
     if (!p || p.userId !== req.user.id) fail(404, 'not_found');
     pending.delete(b.id);
+    if (p.kind === 'approval') await audit(req.user.id, 'agent.approval', null, { allowed: b.value === true });
     // An approval resolves to { allowed, message? }: the optional sidecar message travels with either answer.
     p.resolve(p.kind === 'approval' ? { allowed: b.value === true, ...(b.message?.trim() ? { message: b.message.trim() } : {}) } : b.value);
     res.json({ ok: true });
@@ -162,7 +165,7 @@ export function agentRouter({ adapterFactory = createAdapter, deps = {} } = {}) 
     try {
       const b = validate(z.object({
         projectId: z.number().int(), conversationId: z.number().int().optional(), message: z.string().min(1).max(50000),
-        mode: z.enum(['plan', 'act']), modelId: z.number().int().optional(), approvedPlan: z.string().max(50000).optional(), thinking: z.boolean().optional(), effort: z.enum(EFFORT_LEVELS).optional(), webSearch: z.boolean().optional(), resume: z.boolean().optional(),
+        mode: z.enum(['plan', 'act']), modelId: z.number().int().optional(), approvedPlan: z.string().max(50000).optional(), thinking: z.boolean().optional(), effort: z.enum(EFFORT_LEVELS).optional(), webSearch: z.boolean().optional(), resume: z.boolean().optional(), autoApprove: z.boolean().optional(),
         attachments: z.array(z.string().max(64)).max(10).optional(),
       }), req.body);
       let perms = await userPermissions(req.user.id);
@@ -277,10 +280,28 @@ export function agentRouter({ adapterFactory = createAdapter, deps = {} } = {}) 
         if (inv) emit({ type: 'skill', name: inv.skill.name });
         if (b.mode === 'act' && !b.resume) { const cp = await createCheckpoint(project.id, project.dir, { label: 'Start of turn', author: 'system' }); await recordCheckpointMarks(project.id, cp.id); cpEvents.push({ ...cp, offset: messages.length - start }); emit({ type: 'checkpoint', ...cp }); }
         coordination.register(project.id, conv.id, conv.title);
+        // Auto mode (Act only, not under an exercise's rules): a separate model conversation rates each shell command or mutating MCP call first.
+        // Its thresholds come from the user's preferences; the request may switch auto mode off or on for this turn.
+        const autoPref = readPreferences(req.user).autoApprove;
+        const autoOn = b.mode === 'act' && !scope && perms.has('agent.act') && (b.autoApprove ?? autoPref.enabled);
+        const review = autoOn ? createPermissionClassifier({
+          adapter, model: rm.model.model_id, thresholds: autoPref, sandboxed: sandboxKind() !== 'none',
+          // The agent answers one question about its own action. It sees the recent conversation as data, and is told to answer in text only.
+          askAgent: async (question, signal) => {
+            const transcript = messages.slice(-20).map((m) => `${m.role}: ${String(m.content ?? '').slice(0, 1500)}`).join('\n\n');
+            const ask = `[Permission reviewer question. Answer briefly in plain text, in one or two sentences. Do not call tools. Do not take any action.]\n<transcript>\n${transcript}\n</transcript>\n<question>${question}</question>`;
+            let out = '';
+            for await (const ev of adapter.stream({ system, messages: [{ role: 'user', content: ask }], tools: [], model: rm.model.model_id, maxTokens: 300, thinking: { mode: 'off' }, signal })) if (ev.type === 'text') out += ev.text;
+            return out.trim();
+          },
+        }) : null;
+        const lastAgentNote = () => [...messages].reverse().find((m) => m.role === 'assistant' && m.content)?.content?.slice(0, 800) || '';
         const ctx = {
           root: project.dir, projectId: project.id, userId: req.user.id, execMode: general.execMode, agentMode: b.mode, permissions: perms, dataDir: config.dataDir,
           secretGlobs: general.secretGlobs, shell: { timeoutSec: general.shellTimeoutSec, outputCap: general.shellOutputCapBytes },
-          approve: (cmd, who) => ask('approval', { command: cmd, ...(who?.agent ? { agent: who.agent } : {}) }),
+          approve: (cmd, who) => ask('approval', { command: cmd, ...(who?.agent ? { agent: who.agent } : {}), ...(who?.kind ? { kind: who.kind } : {}), ...(who?.review ? { review: who.review } : {}), ...(who?.provenance?.length ? { provenance: who.provenance } : {}) }),
+          // Untrusted sources read so far in this turn (see agent/untrusted.js). Subagents share this set.
+          taint: { sources: new Set() },
           coord: coordination.forTurn(project.id, conv.id),
           // The earlier conversation a summary replaced (its messages are archived); search_history looks in it.
           history: { available: await hasArchivedMessages(conv.id), search: (query) => searchArchive(conv.id, query) },
@@ -303,6 +324,14 @@ export function agentRouter({ adapterFactory = createAdapter, deps = {} } = {}) 
           onModeRequest: (m) => emit({ type: 'mode_request', ...m }),
           onModeChange: async (m) => { await audit(req.user.id, 'agent.mode_reverted', m.to, { reason: m.reason }); emit({ type: 'mode_changed', ...m }); },
           onViolation: () => {},
+          autoReview: review && (async (action) => {
+            const v = await review(action, { agentNote: lastAgentNote() }, abort.signal);
+            // The audit keeps the decision and its basis, never the command text (it can carry secrets).
+            await audit(req.user.id, 'agent.auto_review', String(conv.id), { kind: action.kind, tool: action.tool, decision: v.decision, score: v.score, floor: v.floor, rounds: v.rounds, asked: v.asked, error: v.error ?? null });
+            if (v.decision === 'reject') emit({ type: 'notice', text: `Auto mode blocked a ${action.kind} (risk ${v.score}/100): ${v.reason}` });
+            else if (v.decision === 'allow') emit({ type: 'auto_review', kind: action.kind, tool: action.tool, score: v.score, reason: v.reason });
+            return v;
+          }),
         };
         const turnOpts = { adapter, model: rm.model.model_id, system, emit: turnEmit, signal: abort.signal, maxIterations: Math.min(general.maxAgentIterations, scope?.policy.maxSteps ?? Infinity), maxTokens: rm.model.max_tokens, temperature: rm.model.temperature ?? undefined, thinking: thinkingOf(rm.model, b.thinking), audit: async (a, t, d) => await audit(req.user.id, a, t, d), prepare: hydrator(req.user.id),
           onUsage: async (u) => await recordUsage({ userId: req.user.id, conversationId: conv.id, model: rm.model, provider: rm.provider, kind: 'agent', ...u }) };

@@ -38,7 +38,9 @@ function setup({ mode = 'act', permissions = perms(), parent, child, seen, appro
   return { messages, run: () => runAgentTurn({ ...opts, messages, ctx }), ctx };
 }
 const types = (t) => events.filter((e) => e.type === t);
-const reportOf = (messages) => messages.filter((m) => m.role === 'tool').map((m) => m.content);
+// Subagent results reach the model inside an untrusted envelope; the tests read the text inside it.
+const unwrap = (s) => String(s).replace(/^<tool_output[^>]*>\n/, '').replace(/\n<\/tool_output>$/, '');
+const reportOf = (messages) => messages.filter((m) => m.role === 'tool').map((m) => unwrap(m.content));
 
 describe('spawn_agent availability', () => {
   const base = { execMode: 'files_only', permissions: perms() };
@@ -137,7 +139,7 @@ describe('subagents never exceed the parent\'s authority', () => {
       parent: [[call('spawn_agent', { task: 'run tests', mode: 'act', name: 'tester' })]],
       child: async (a) => (a.messages.length === 1 ? [call('run_command', { command: 'npm test' }, 'rc')] : [call('conclude', { summary: 'could not run', status: 'blocked' })]) });
     t.ctx.execMode = 'workspace_shell';
-    await t.run(); expect(asked).toEqual([['npm test', { agent: 'tester' }]]);
+    await t.run(); expect(asked).toEqual([['npm test', expect.objectContaining({ agent: 'tester', kind: 'shell command' })]]);
   });
 });
 

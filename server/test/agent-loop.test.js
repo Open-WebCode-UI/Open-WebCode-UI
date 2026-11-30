@@ -21,7 +21,9 @@ describe('agent loop', () => {
     expect(fs.readFileSync(path.join(t.root, 'a.txt'), 'utf8')).toBe('x');
     expect(t.messages.map((m) => m.role)).toEqual(['user', 'assistant', 'tool', 'assistant', 'tool', 'assistant']);
     expect(t.messages[2]).toMatchObject({ toolCallId: 'w1', content: expect.stringContaining('Wrote') });
-    expect(t.seen[2].messages.at(-1)).toMatchObject({ role: 'tool', toolCallId: 'r1', content: '1\tx' });
+    // read_file output is untrusted: the model sees it inside the envelope, and the write (our own action) is not wrapped.
+    expect(t.seen[2].messages.at(-1)).toMatchObject({ role: 'tool', toolCallId: 'r1', content: expect.stringMatching(/^<tool_output tool="read_file" trust="untrusted">\n1\tx\n<\/tool_output>$/) });
+    expect(t.messages[2].content).not.toMatch(/tool_output/);
     expect(t.events.map((e) => e.type)).toEqual(expect.arrayContaining(['tool_start', 'tool_result', 'text', 'done']));
   });
   it('stops at the iteration cap', async () => {

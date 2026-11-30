@@ -12,6 +12,7 @@ import { createLocalUser } from '../src/users.js';
 import { setSessionCookieForTest } from './session-helper.js';
 import { resetRateLimits } from '../src/ratelimit.js';
 import { encrypt } from '../src/crypto.js';
+import { toolHash } from '../src/mcp/runtime.js';
 
 export const PW = 'Correct-Horse-Battery-9';
 
@@ -76,3 +77,15 @@ export async function login(app, { username, roles = ['developer'], password = P
 
 export const totp = (secret) => generateSync({ secret });
 export { createApp, request };
+
+// Approves an organization MCP server's tools the way an administrator does: each exact definition (hashed) with its policy.
+export async function approveMcpTools(serverId, tools) {
+  const pins = Object.fromEntries(tools.map((t) => [t.name, { hash: toolHash(t), policy: t.policy }]));
+  await sqlDb().prepare('UPDATE mcp_servers SET tool_pins = ? WHERE id = ?').run(JSON.stringify(pins), serverId);
+}
+
+// The user confirms every memory the agent suggested (through the API, as in the Memory page).
+export async function confirmPendingMemory(u, projectId) {
+  const body = (await u.get(`/api/memory${projectId ? `?projectId=${projectId}` : ''}`)).body;
+  for (const scope of [body.user, body.project].filter(Boolean)) for (const e of scope.entries.filter((x) => x.pending)) await u.post(`/api/memory/entries/${e.id}/confirm`).send({});
+}

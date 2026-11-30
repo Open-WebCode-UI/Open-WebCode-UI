@@ -183,7 +183,7 @@ describe('context warnings and compaction', () => {
     const s = (await u.get(`/api/sessions/${id}`)).body; expect(s.items.map((i) => i.kind)).toEqual(['user', 'assistant', 'compacted']); expect(s.items[2]).toMatchObject({ summary, archived: 2 });
     // The tokens freed are counted before and after, and the same numbers reach the timeline after a reload.
     const tok = ev.find((e) => e.type === 'compacted').tokens; expect(tok.freed).toBe(tok.before - tok.after); expect(tok.before).toBeGreaterThan(0); expect(s.items[2].tokens).toEqual(tok); // this session is tiny, so its summary may be longer than what it replaced (freed can be negative)
-    expect(s.context.tokens).toBeLessThan(1800); // little more than the fixed prompt and the summary
+    expect(s.context.tokens).toBeLessThan(1900); // little more than the fixed prompt and the summary (the untrusted-content rule adds about 100 tokens to every prompt)
     // The full text stays searchable: the two archived messages, and nothing else.
     expect(await hasArchivedMessages(id)).toBe(true); expect(await searchArchive(id, 'FIRST answer')).toBe('1 match in the earlier conversation:\nArchived message 2 (assistant): …first answer…');
     expect(await searchArchive(id, 'never said')).toBe('No match for "never said" in the earlier conversation.');

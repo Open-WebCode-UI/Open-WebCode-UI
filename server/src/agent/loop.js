@@ -2,6 +2,7 @@ import { estimateTokens } from '../sessions.js';
 import { prefill } from './prefill.js';
 import { createToolStreamer } from './tool-stream.js';
 import { getToolsFor, executeTool, PlanModeViolation, TERMINAL_TOOLS } from './tools.js';
+import { isUntrusted, envelope } from './untrusted.js';
 import { MAX_PROTOCOL_RETRIES, findPseudoCall, validateArgs, invalidArgsMessage, pseudoCallNotice, writeIntentIn, thinkingActionNotice } from './tool-protocol.js';
 
 // Keep tool_start events small: file bodies are not streamed to the browser, edits carry short before/after excerpts for display.
@@ -170,7 +171,8 @@ export async function runAgentTurn({ adapter, model, system: baseSystem, message
       if (c.name === 'spawn_agent') await Promise.all(calls.filter((x) => x.name === 'spawn_agent' && !results.has(x.id)).map(runCall));
       else await runCall(c);
     }
-    for (const c of calls) messages.push({ role: 'tool', toolCallId: c.id, name: c.name, content: results.get(c.id), ...(produced.has(c.id) ? { attachments: produced.get(c.id) } : {}) });
+    // Untrusted output (files, web, memory, shell, MCP, subagents) is wrapped so the model reads it as data. The UI still shows it unchanged.
+    for (const c of calls) messages.push({ role: 'tool', toolCallId: c.id, name: c.name, content: isUntrusted(c.name, ctx.mcp?.defs?.get(c.name)) ? envelope(c.name, results.get(c.id)) : results.get(c.id), ...(produced.has(c.id) ? { attachments: produced.get(c.id) } : {}) });
     // conclude / propose_plan / switch_mode hand control back to the user.
     if (ended) { emit({ type: 'done' }); return { stopped: 'handed_back' }; }
   }

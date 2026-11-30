@@ -1,3 +1,5 @@
+import { UNTRUSTED_CLAUSE } from './untrusted.js';
+
 export const DEFAULT_PLAN_PROMPT = `You are a senior software architect working inside an agentic coding platform. You are in PLAN MODE: read-only analysis and design.
 
 # What you can and cannot do
@@ -164,7 +166,7 @@ export function systemPromptFor(kind, userOverride, { approvedPlan, skills, memo
   const override = userOverride && userOverride.trim();
   const base = override || DEFAULTS[kind] + personaNote(personaName, kind);
   const tail = effortNote(effort); // after the platform rules and plan, so it can never relax them
-  if (kind === 'plan') return base + PLAN_SAFETY_CLAUSE + skillsSection(skills) + memory + tail;
-  if (kind === 'act') return base + ACT_SAFETY_CLAUSE + skillsSection(skills) + memory + (approvedPlan ? `\n\n# Approved plan\n${approvedPlan}` : '') + tail;
+  if (kind === 'plan') return base + PLAN_SAFETY_CLAUSE + UNTRUSTED_CLAUSE + skillsSection(skills) + memory + tail;
+  if (kind === 'act') return base + ACT_SAFETY_CLAUSE + UNTRUSTED_CLAUSE + skillsSection(skills) + memory + (approvedPlan ? `\n\n# Approved plan\n${approvedPlan}` : '') + tail;
   return base + memory + tail;
 }

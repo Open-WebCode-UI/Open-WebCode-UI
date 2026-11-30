@@ -10,6 +10,9 @@ import { normalizeConclusion } from './conclusion.js';
 import { hit } from '../ratelimit.js';
 import { searchFiles, MAX_PATTERN } from './search.js';
 import { runWebSearch, MAX_QUERY } from '../websearch.js';
+import { confine } from '../terminal/sandbox.js';
+import { isUntrusted } from './untrusted.js';
+import { repoProblems } from '../workspace/git.js';
 
 export class PlanModeViolation extends Error { constructor(tool) { super(`Tool "${tool}" is not available in Plan mode`); this.name = 'PlanModeViolation'; this.tool = tool; } }
 export class ToolUnavailable extends Error { constructor(tool, why) { super(`Tool "${tool}" is unavailable: ${why}`); this.name = 'ToolUnavailable'; } }
@@ -218,7 +221,8 @@ const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', '.next', '__
 export function runShell(command, cwd, { timeoutSec = 60, outputCap = 100_000 } = {}) {
   return new Promise((resolve) => {
     const env = { PATH: process.env.PATH, HOME: cwd, LANG: 'C.UTF-8', CI: '1' }; // scrubbed: no server secrets
-    const child = spawn('/bin/sh', ['-c', command], { cwd, env, detached: true });
+    const c = confine('/bin/sh', ['-c', command], cwd); // confined to the project folder; throws if no sandbox is available
+    const child = spawn(c.file, c.args, { cwd, env, detached: true });
     let out = '', truncated = false, timedOut = false;
     const add = (d) => { if (out.length >= outputCap) { truncated = true; return; } out += d.toString(); if (out.length > outputCap) truncated = true; };
     child.stdout.on('data', add); child.stderr.on('data', add);
@@ -229,8 +233,33 @@ export function runShell(command, cwd, { timeoutSec = 60, outputCap = 100_000 } 
 }
 
 // Asks the user to approve; the answer is true/false or { allowed, message } (message = the user's optional sidecar note). Only an explicit true allows.
-const gate = async (ctx, what) => {
-  const r = await ctx.approve?.(what);
+// Tools that change project files. In auto mode each call is rated before it runs (see runTool).
+const FILE_CHANGES = new Set(['write_file', 'edit_file', 'replace_lines', 'insert_lines', 'delete_lines', 'delete_file', 'save_attachment']);
+const clipText = (v, n = 1200) => { const s = String(v ?? ''); return s.length > n ? `${s.slice(0, n)}…` : s; };
+// What the reviewer and the user see for a file change: the path and the actual new text, not a summary.
+function describeFileChange(name, args = {}) {
+  switch (name) {
+    case 'write_file': return `write_file ${args.path} (${Buffer.byteLength(String(args.content ?? ''))} bytes; replaces the file if it exists)\n${clipText(args.content)}`;
+    case 'edit_file': return `edit_file ${args.path}\nreplace:\n${clipText(args.old_string, 600)}\nwith:\n${clipText(args.new_string, 600)}`;
+    case 'delete_file': return `delete_file ${args.path}`;
+    case 'save_attachment': return `save_attachment ${args.attachment_id} as ${args.path}${args.overwrite === true ? ' (replaces the file if it exists)' : ''}`;
+    default: return `${name} ${args.path ?? ''}\n${clipText(JSON.stringify(args))}`;
+  }
+}
+
+// In auto mode the permission reviewer goes first: "allow" runs without asking, "reject" blocks, and "ask" falls through to the user.
+// Without an action description (or with auto mode off) every call goes to the user, as before.
+const gate = async (ctx, what, action) => {
+  // Provenance: the kinds of untrusted content this turn has read so far. The user sees it with the prompt, and the reviewer gets it too.
+  const provenance = action ? [...(ctx.taint?.sources ?? [])] : [];
+  let review = null;
+  if (action && ctx.autoReview) {
+    review = await ctx.autoReview({ ...action, text: what, provenance });
+    if (review.decision === 'allow') return { allowed: true, note: '', withNote: (s) => s };
+    if (review.decision === 'reject') return { allowed: false, note: '', message: `The automatic permission reviewer blocked this ${action.kind} (risk ${review.score}/100): ${review.reason} Do not retry it unchanged. Choose a safer approach, or ask the user.`, withNote: (s) => s };
+  }
+  // The user sees the reviewer's rationale with the prompt when the reviewer could not decide alone.
+  const r = await ctx.approve?.(what, { kind: action?.kind, provenance, review: review && { score: review.score, reason: review.reason, error: review.error ?? null } });
   const allowed = r === true || r?.allowed === true;
   const note = typeof r?.message === 'string' && r.message ? r.message : '';
   return { allowed, note, withNote: (s) => (note ? `${s}\n\nMessage from the user: ${note}` : s) };
@@ -238,7 +267,11 @@ const gate = async (ctx, what) => {
 
 // ctx: { root, projectId, execMode, agentMode, permissions, secretGlobs, shell:{timeoutSec,outputCap}, approve(cmd)->Promise<bool|{allowed,message?}>, onViolation(tool), askUser?, dataDir }
 export async function executeTool(name, args, ctx, meta = {}) {
-  return withFileState(name, args, ctx, await runTool(name, args, ctx, meta));
+  const out = withFileState(name, args, ctx, await runTool(name, args, ctx, meta));
+  // Remember that this turn has read untrusted content (see untrusted.js). Subagents share the parent's set.
+  const def = TOOL_DEFS[name] || ctx.mcp?.defs?.get(name);
+  if (ctx.taint && isUntrusted(name, def)) ctx.taint.sources.add(name);
+  return out;
 }
 async function runTool(name, args, ctx, meta) {
   const def = TOOL_DEFS[name] || ctx.courseDesign?.defs[name] || ctx.mcp?.defs?.get(name);
@@ -274,7 +307,7 @@ async function runTool(name, args, ctx, meta) {
       if (!hit(`mcp:${ctx.userId ?? ctx.projectId}`, 60, 60_000)) return 'Error: too many MCP calls; wait a minute and retry.';
       // Anything the server does not declare read-only needs the user's explicit approval, every time.
       let g = null;
-      if (def.mutating) { g = await gate(ctx, `MCP tool ${def.server}/${def.tool}\n${JSON.stringify(args ?? {}).slice(0, 1500)}`); if (!g.allowed) return g.withNote('The user denied this MCP tool call.'); }
+      if (def.mutating) { g = await gate(ctx, `MCP tool ${def.server}/${def.tool}\n${JSON.stringify(args ?? {}).slice(0, 1500)}`, { kind: 'MCP tool call', tool: name }); if (!g.allowed) return g.message ?? g.withNote('The user denied this MCP tool call.'); }
       let out = await ctx.mcp.call(name, args, ctx.signal);
       // Images/audio the server returned: keep them as attachments of this conversation when the model takes images, else say they were left out.
       if (out && typeof out === 'object') {
@@ -286,6 +319,11 @@ async function runTool(name, args, ctx, meta) {
       return g ? g.withNote(out) : out;
     }
     if (ctx.courseDesign?.defs[name]) return await ctx.courseDesign.call(name, args);
+    // Auto mode: file changes are rated like commands. Plan mode never reaches here (its tools are not mutating).
+    if (ctx.autoReview && FILE_CHANGES.has(name)) {
+      const g = await gate(ctx, describeFileChange(name, args), { kind: 'file change', tool: name, floorText: String(args.path ?? ''), minScore: name === 'delete_file' ? 40 : 0, note: 'deletes a file' });
+      if (!g.allowed) return g.message ?? 'The user denied this file change.';
+    }
     switch (name) {
       case 'web_search': {
         ctx.onSearch?.(String(args.query ?? ''));
@@ -446,12 +484,20 @@ async function runTool(name, args, ctx, meta) {
       }
       case 'run_command': {
         if (!hit(`agent-shell:${ctx.userId ?? ctx.projectId}`, 30, 60_000)) return 'Error: too many shell commands; wait a minute and retry.';
-        const g = await gate(ctx, args.command);
-        if (!g.allowed) return g.withNote('The user denied this command.');
+        // Git runs programs named in the repository's own settings: a command that uses Git in such a project is refused before anything runs.
+        const badRepo = /\bgit\b/.test(String(args.command)) ? repoProblems(ctx.root) : [];
+        if (badRepo.length) {
+          const keys = [...new Set(badRepo.map((p) => p.key))].join(', ');
+          return `Error: this project's Git settings name programs that Git would run (${keys}). Nothing ran. Ask the user to remove those lines from the repository's config files.`;
+        }
+        const g = await gate(ctx, String(args.command ?? ''), { kind: 'shell command', tool: 'run_command' });
+        if (!g.allowed) return g.message ?? g.withNote('The user denied this command.');
         const pre = await createCheckpoint(ctx.projectId, ctx.root, { label: `Before: ${String(args.command).slice(0, 60)}`, author: 'system', dataDir: ctx.dataDir });
         await ctx.markCheckpoint?.(pre);
         ctx.onCheckpoint?.(pre);
-        const r = ctx.exec ? await ctx.exec(args.command) : await runShell(args.command, fs.realpathSync(ctx.root), ctx.shell); // ctx.exec = the project's persistent, viewable agent shell
+        let r;
+        try { r = ctx.exec ? await ctx.exec(args.command) : await runShell(args.command, fs.realpathSync(ctx.root), ctx.shell); } // ctx.exec = the project's persistent, viewable agent shell
+        catch (e) { return g.withNote(`Error: ${e.message}`); } // e.g. no shell sandbox on this server: nothing ran
         return g.withNote(`exit=${r.code}${r.timedOut ? ' (timed out)' : ''}\n${r.output}`);
       }
     }

@@ -2,7 +2,7 @@ import { sqlDb } from './db-sql.js';
 import { describe, it, expect, beforeEach } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
-import { freshDb, createApp, login, addProvider, fakeAdapterFactory, tmpDir } from './helpers.js';
+import { freshDb, createApp, login, addProvider, fakeAdapterFactory, tmpDir, approveMcpTools } from './helpers.js';
 
 import { config } from '../src/config.js';
 import { parseResult, resultText } from '../src/mcp/client.js';
@@ -189,7 +189,8 @@ describe('end to end: an MCP server returns an image', () => {
     dev = await login(app, { username: 'devone' });
     admin = await login(app, { username: 'adminone', roles: ['administrator'] });
     proj = (await dev.post('/api/projects').send({ name: 'p1' })).body;
-    await admin.post('/api/admin/mcp-servers').send({ name: 'd', url: 'https://mcp.example.com/mcp' });
+    const srv = (await admin.post('/api/admin/mcp-servers').send({ name: 'd', url: 'https://mcp.example.com/mcp' })).body;
+    await approveMcpTools(srv.id, [{ ...IMG_TOOL, policy: 'read' }]);
   });
 
   it('with image support: stored, sent to the model, shown in the UI, readable only by its owner; history keeps no bytes', async () => {

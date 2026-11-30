@@ -8,7 +8,7 @@ import { freshDb, createApp, login, tmpDir } from './helpers.js';
 
 import { getSettings } from '../src/settings.js';
 import { resolveForWrite, isGitPath, JailError } from '../src/workspace/jail.js';
-import { safeGit } from '../src/workspace/git.js';
+import { gitStatus, runGit, repoProblems } from '../src/workspace/git.js';
 import { executeTool } from '../src/agent/tools.js';
 import { extractZipSafely } from '../src/routes/projects.js';
 
@@ -58,21 +58,29 @@ describe('.git is not writable through file APIs', () => {
   });
 });
 
-describe('server-side git ignores a poisoned repository config', () => {
-  it('core.fsmonitor in .git/config does not execute', async () => {
+describe('server-side git refuses a repository whose settings name programs', () => {
+  it('core.fsmonitor in .git/config never executes: the repository is refused before git runs', async () => {
     const dir = tmpDir('poison-'), marker = path.join(tmpDir('m-'), 'PWNED');
     execFileSync('git', ['init', '-q', dir]);
     fs.appendFileSync(path.join(dir, '.git/config'), `[core]\n\tfsmonitor = touch ${marker}; echo\n`);
     execFileSync('git', ['-C', dir, 'status'], { stdio: 'ignore' }); // sanity: plain git does run it
     expect(fs.existsSync(marker)).toBe(true); fs.rmSync(marker);
-    await safeGit(dir).status();
+    await expect(gitStatus(dir)).rejects.toMatchObject({ status: 409, message: 'unsafe_repository' });
     expect(fs.existsSync(marker)).toBe(false);
   });
-  it('does not leak server secrets into git', async () => {
+  it('a nested repository with the same setting is refused too', async () => {
+    const dir = tmpDir('nested-'); fs.mkdirSync(path.join(dir, 'vendor/lib'), { recursive: true });
+    execFileSync('git', ['init', '-q', path.join(dir, 'vendor/lib')]);
+    fs.appendFileSync(path.join(dir, 'vendor/lib/.git/config'), '[diff "x"]\n\ttextconv = echo\n');
+    expect(repoProblems(dir).map((p) => p.key)).toEqual(['diff.x.textconv']);
+    await expect(gitStatus(dir)).rejects.toMatchObject({ status: 409 });
+  });
+  it('a clean repository works, and git runs without server secrets', async () => {
     process.env.SECRET_FOR_TEST = 'topsecret';
     const dir = tmpDir('env-'); execFileSync('git', ['init', '-q', dir]);
-    const out = await safeGit(dir).raw(['config', '--show-origin', '--list']);
+    const out = await runGit(dir, ['config', '--show-origin', '--list']);
     expect(out).not.toContain('topsecret');
+    expect(await gitStatus(dir)).toMatchObject({ files: [] });
     delete process.env.SECRET_FOR_TEST;
   });
 });

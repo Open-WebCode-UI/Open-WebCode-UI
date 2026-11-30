@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Box, Typography, Tabs, Tab, TextField, Button, Stack, Alert, Paper, Chip, Select, MenuItem, Dialog, DialogTitle, DialogContent, DialogActions, List, ListItem, ListItemText, FormControl, InputLabel, FormControlLabel, FormGroup, Switch, ToggleButton, ToggleButtonGroup } from '@mui/material';
+import { Box, Typography, Tabs, Tab, TextField, Button, Stack, Alert, Paper, Chip, Select, MenuItem, Dialog, DialogTitle, DialogContent, DialogActions, List, ListItem, ListItemText, FormControl, InputLabel, FormControlLabel, FormGroup, Switch, Slider, ToggleButton, ToggleButtonGroup } from '@mui/material';
 import { useColorMode } from '../colorMode.jsx';
 import { Link as RouterLink, useLocation } from 'react-router-dom';
 import { get, post, put } from '../api.js';
@@ -48,6 +48,7 @@ function AccountSection() {
     </Paper>
     <NameForm />
     <AppearanceForm />
+    <AutoReviewForm />
     {tour && (
       <Paper variant="outlined" sx={{ p: 2, mt: 2 }}>
         <Typography variant="subtitle2">Tutorial</Typography>
@@ -89,6 +90,45 @@ function NameForm() {
 const SCALES = [[100, 'Default'], [115, 'Large'], [130, 'Larger'], [150, 'Largest']];
 
 // Appearance and accessibility. Saved to the account, so they follow the user to other browsers and devices.
+// Auto mode: whether the permission reviewer runs in Act mode, and where its two thresholds sit. Saved to the account.
+const AUTO_DEFAULTS = { enabled: false, allowBelow: 20, rejectAtOrAbove: 80 };
+function AutoReviewForm() {
+  const { user, refresh } = useAuth();
+  const stored = { ...AUTO_DEFAULTS, ...(user.preferences?.autoApprove || {}) };
+  const [draft, setDraft] = useState(stored); const [err, setErr] = useState('');
+  const valid = draft.allowBelow < draft.rejectAtOrAbove;
+  const save = async (next) => {
+    setDraft(next); setErr('');
+    if (!(next.allowBelow < next.rejectAtOrAbove)) return; // shown below; nothing is saved until the pair is valid
+    try { await put('/api/profile/preferences', { autoApprove: next }); await refresh(); } catch { setErr('Could not save these settings.'); }
+  };
+  return (
+    <Paper variant="outlined" sx={{ p: 2, mt: 2 }} component="section" aria-label="Auto review">
+      <Typography variant="subtitle1" gutterBottom>Auto review</Typography>
+      <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+        In Act mode, a separate reviewer rates each shell command and file change from 0 (harmless) to 100 (dangerous) before it runs. Below the first threshold it runs without asking. At or above the second it is blocked. Anything in between asks you.
+      </Typography>
+      {err && <Alert severity="error" sx={{ mb: 1 }} onClose={() => setErr('')}>{err}</Alert>}
+      <Stack spacing={2}>
+        <FormControlLabel control={<Switch checked={!!draft.enabled} onChange={(e) => save({ ...draft, enabled: e.target.checked })} />}
+          label={<Typography variant="body2">Auto review on by default in Act mode</Typography>} />
+        <Box>
+          <Typography variant="body2" id="auto-allow-label" gutterBottom>Run without asking below: {draft.allowBelow}</Typography>
+          <Slider aria-labelledby="auto-allow-label" min={0} max={99} value={draft.allowBelow} valueLabelDisplay="auto"
+            onChange={(_, v) => setDraft({ ...draft, allowBelow: v })} onChangeCommitted={(_, v) => save({ ...draft, allowBelow: v })} />
+        </Box>
+        <Box>
+          <Typography variant="body2" id="auto-block-label" gutterBottom>Block at or above: {draft.rejectAtOrAbove}</Typography>
+          <Slider aria-labelledby="auto-block-label" min={1} max={100} value={draft.rejectAtOrAbove} valueLabelDisplay="auto"
+            onChange={(_, v) => setDraft({ ...draft, rejectAtOrAbove: v })} onChangeCommitted={(_, v) => save({ ...draft, rejectAtOrAbove: v })} />
+        </Box>
+        {!valid && <Alert severity="warning">The “run without asking” threshold must be lower than the “block” threshold. Nothing is saved until it is.</Alert>}
+        <Box><Button size="small" variant="outlined" onClick={() => save({ ...AUTO_DEFAULTS, enabled: draft.enabled })}>Reset thresholds to 20 and 80</Button></Box>
+      </Stack>
+    </Paper>
+  );
+}
+
 function AppearanceForm() {
   const { user, refresh } = useAuth(); const { choice, setChoice } = useColorMode();
   const p = user.preferences || {}; const [err, setErr] = useState('');

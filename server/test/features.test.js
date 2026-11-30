@@ -1,7 +1,7 @@
 import { sqlDb } from './db-sql.js';
 import { describe, it, expect, beforeEach } from 'vitest';
 import fs from 'node:fs';
-import { freshDb, createApp, login, makeRole, addProvider, fakeAdapterFactory } from './helpers.js';
+import { freshDb, createApp, login, makeRole, addProvider, fakeAdapterFactory, approveMcpTools, confirmPendingMemory } from './helpers.js';
 
 import { saveSettings, getSettings } from '../src/settings.js';
 import { activeServers } from '../src/mcp/store.js';
@@ -95,7 +95,7 @@ describe('MCP servers', () => {
   it('the test endpoint connects and lists tools, sending the credentials only to that server', async () => {
     const s = (await admin.post('/api/admin/mcp-servers').send({ name: 'docs', url: 'https://mcp.example.com/mcp', headers: { Authorization: 'Bearer abc' } })).body;
     const t = await admin.post(`/api/admin/mcp-servers/${s.id}/test`);
-    expect(t.body.ok).toBe(true); expect(t.body.tools.map((x) => [x.name, x.readOnly])).toEqual([['lookup', true], ['create_ticket', false]]);
+    expect(t.body.ok).toBe(true); expect(t.body.tools.map((x) => [x.name, x.approved])).toEqual([['lookup', false], ['create_ticket', false]]); // not approved by an administrator yet
     expect(mcpFake.log.every((c) => c.url === 'https://mcp.example.com/mcp' && c.headers.Authorization === 'Bearer abc')).toBe(true);
     expect(mcpFake.log.at(-1).method).toBe('DELETE'); // session closed
   });
@@ -127,6 +127,7 @@ describe('MCP servers', () => {
 
   it('the agent gets MCP tools: read-only ones in Plan mode, all in Act mode (mutating calls need approval); per-user opt-out hides them', async () => {
     const t = (await admin.post('/api/admin/mcp-servers').send({ name: 'docs', url: 'https://mcp.example.com/mcp', headers: { Authorization: 'Bearer abc' } })).body;
+    await approveMcpTools(t.id, [{ ...READ_TOOL, policy: 'read' }, { ...WRITE_TOOL, policy: 'write' }]);
     script.push([{ type: 'tool_call', id: 'c1', name: 'mcp__docs__lookup', args: { q: 'hello' } }], [{ type: 'text', text: 'ok' }]);
     const plan = await turn(app, dev, { projectId: proj.id, message: 'look', mode: 'plan', modelId });
     expect(seen[0].tools).toContain('mcp__docs__lookup'); expect(seen[0].tools).not.toContain('mcp__docs__create_ticket');
@@ -259,6 +260,7 @@ describe('memory', () => {
     const tool = seen[0].tools; expect(tool).toContain('save_memory');
     expect(r.events.find((e) => e.type === 'memory_saved')).toMatchObject({ scope: 'project', text: 'Uses pnpm, not npm' });
     expect((await dev.get(`/api/memory?projectId=${proj.id}`)).body.project.entries.map((e) => e.text)).toEqual(['Uses pnpm, not npm']);
+    await confirmPendingMemory(dev, proj.id); // the user keeps the suggestion in Memory, so it is used from now on
     // user scope is still off, so the model cannot write to it
     script.push([{ type: 'tool_call', id: 'm2', name: 'save_memory', args: { scope: 'user', text: 'Prefers tabs' } }], [{ type: 'text', text: 'x' }]);
     const r2 = await say('tabs');
@@ -268,6 +270,7 @@ describe('memory', () => {
     await dev.put('/api/memory/settings').send({ scope: 'user', enabled: true });
     script.push([{ type: 'tool_call', id: 'm3', name: 'save_memory', args: { scope: 'user', text: 'Prefers tabs' } }], [{ type: 'text', text: 'y' }]);
     await say('tabs');
+    await confirmPendingMemory(dev, proj.id);
     const withUser = await say('what do you know');
     expect(withUser.status).toBe(200);
     const sys = seen.at(-1).system; expect(sys).toContain('## About the user\n- Prefers tabs'); expect(sys).toContain('## About this project\n- Uses pnpm, not npm');

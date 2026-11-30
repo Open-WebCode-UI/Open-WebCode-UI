@@ -42,6 +42,12 @@ describe('profile → Account settings', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Dark' }));
     expect(calls).toEqual(['dark']);
   });
+  it('turns auto review on and saves the whole setting to the account', async () => {
+    const { fetch } = open(local(), { 'PUT /api/profile/preferences': PREFS });
+    await userEvent.click(await screen.findByRole('switch', { name: /Auto review on by default/ }));
+    await waitFor(() => expect(last(fetch, 'PUT', '/api/profile/preferences')).toBeTruthy());
+    expect(last(fetch, 'PUT', '/api/profile/preferences').body).toEqual({ autoApprove: { enabled: true, allowBelow: 20, rejectAtOrAbove: 80 } });
+  });
   it('shows MFA status on the Security page', async () => {
     renderApp(<Profile />, { route: '/profile/security', user: local({ webauthnCount: 2 }), routes: { '/api/auth/sessions': [] } });
     expect(await screen.findByTestId('mfa-status')).toHaveTextContent('Authenticator app is set up; 2 security keys registered.');

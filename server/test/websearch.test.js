@@ -120,7 +120,7 @@ describe('web search tool', () => {
     script.push([{ type: 'tool_call', id: 's1', name: 'web_search', args: { query: 'x' } }], [{ type: 'text', text: 'ok' }]);
     await turn(app, dev, { __url: '/api/agent/turn', projectId: proj.id, message: 'look it up', mode: 'plan', modelId, webSearch: true });
     expect(seen[0].tools).toContain('web_search');
-    expect(seen[1].messages.find((m) => m.role === 'tool').content).toMatch(/^Error: web search failed/);
+    expect(seen[1].messages.find((m) => m.role === 'tool').content).toMatch(/Error: web search failed/); // inside the untrusted envelope
   });
 
   it('is not offered when no search backend is configured', async () => {

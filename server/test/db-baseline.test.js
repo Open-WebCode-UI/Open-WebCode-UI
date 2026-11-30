@@ -30,6 +30,8 @@ describe('baseline migration', () => {
     await k.destroy(); open.pop();
     const fresh = new Database(file);
     const a = shape(legacy), b = shape(fresh);
+    // Migration 002 adds these on purpose (memory status, expiry and integrity MAC; MCP tool pins). The legacy schema predates them.
+    delete b.mcp_servers.tool_pins; for (const c of ['status', 'expires_at', 'mac']) delete b.memory_entries[c];
     expect(Object.keys(b).sort()).toEqual(Object.keys(a).sort());
     for (const t of Object.keys(a)) {
       expect({ t, cols: Object.keys(b[t]).sort() }).toEqual({ t, cols: Object.keys(a[t]).sort() });
@@ -52,9 +54,9 @@ describe('baseline migration', () => {
 
   it('is idempotent and reports status', async () => {
     const k = mem();
-    expect(await migrateToLatest(k)).toEqual(['001_baseline']);
+    expect(await migrateToLatest(k)).toEqual(['001_baseline', '002_memory_and_mcp_hardening']);
     expect(await migrateToLatest(k)).toEqual([]);
-    expect(await migrationStatus(k)).toEqual({ applied: ['001_baseline'], pending: [] });
+    expect(await migrationStatus(k)).toEqual({ applied: ['001_baseline', '002_memory_and_mcp_hardening'], pending: [] });
   });
 
   it('adopts a pre-Knex SQLite database and keeps its data', async () => {
@@ -66,7 +68,7 @@ describe('baseline migration', () => {
     old.close();
 
     const k = createKnex({ client: 'sqlite', file }); open.push(k);
-    expect(await migrateToLatest(k)).toEqual(['001_baseline']);
+    expect(await migrateToLatest(k)).toEqual(['001_baseline', '002_memory_and_mcp_hardening']);
     expect(await k('users').where({ username: 'legacy-user' }).first()).toMatchObject({ created_at: 5, memory_enabled: 0, web_search_enabled: 1 });
     expect(await k.schema.hasTable('providers')).toBe(true);
     expect(await k.schema.hasColumn('models', 'featured_badge_id')).toBe(true);

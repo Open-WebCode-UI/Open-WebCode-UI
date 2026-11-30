@@ -10,7 +10,7 @@ import { defineRoutes, fail, validate, z } from '../http.js';
 import { getSettings } from '../settings.js';
 import { audit } from '../audit.js';
 import { resolveInJail, resolveForWrite, relFrom, isSecretPath, isGitPath, JailError } from '../workspace/jail.js';
-import { safeGit } from '../workspace/git.js';
+import { gitStatus, gitCommit, gitPush, gitClone, gitInit, GitError } from '../workspace/git.js';
 import { recordCheckpointMarks, rollBackMessages, copyCheckpointMarks } from '../sessions.js';
 import { createCheckpoint, listCheckpoints, restoreCheckpoint, diffCheckpoint, isTurnActive } from '../workspace/checkpoints.js';
 import { assertSafeUrl } from '../net-guard.js';
@@ -118,9 +118,8 @@ export function projectsRouter() {
         extractZipSafely(buf, dir, { maxBytes: Math.max(200, maxMb * 4) * 1024 * 1024 }); // unpacked cap scales with the admin's upload limit
       } else if (b.gitUrl) {
         await assertSafeUrl(b.gitUrl);
-        const git = safeGit(null, { token: b.token });
-        const args = ['clone', '--depth', '50', '--no-recurse-submodules', b.gitUrl, dir];
-        await git.raw(args).catch(() => fail(400, 'clone_failed'));
+        // Runs in the sandbox; a clone whose settings would run programs is refused (409) and removed below.
+        await gitClone(b.gitUrl, dir, b.token).catch((e) => { if (e instanceof GitError) fail(400, 'clone_failed'); throw e; });
       } else fail(400, 'source_required');
     } catch (e) { fs.rmSync(dir, { recursive: true, force: true }); throw e; }
     const id = await insert(req.user.id, b.name, dir);
@@ -257,21 +256,20 @@ export function projectsRouter() {
   });
 
   // ---- git
-  const gitOf = (p) => safeGit(p.dir);
+  // All Git work runs inside the project's sandbox and refuses a repository whose settings name programs (see workspace/git.js).
   route.get('/projects/:id/git/status', 'git.commit', async (req, res) => {
     const p = await getProject(req);
     if (!fs.existsSync(path.join(p.dir, '.git'))) return res.json({ initialized: false });
-    const s = await gitOf(p).status();
-    res.json({ initialized: true, branch: s.current, files: s.files.map((f) => ({ path: f.path, status: f.working_dir + f.index })), ahead: s.ahead });
+    const s = await gitStatus(p.dir).catch((e) => { if (e instanceof GitError) fail(400, 'status_failed', { message: e.message }); throw e; });
+    res.json({ initialized: true, branch: s.current, files: s.files, ahead: s.ahead });
   });
   route.post('/projects/:id/git/commit', 'git.commit', async (req, res) => {
     const p = await getProject(req), b = validate(z.object({ message: z.string().min(1).max(500) }), req.body);
-    const git = gitOf(p);
-    if (!fs.existsSync(path.join(p.dir, '.git'))) await git.init();
-    const name = req.user.display_name || req.user.username || 'User', email = req.user.email || 'user@localhost';
-    await git.addConfig('user.name', name, false, 'local'); await git.addConfig('user.email', email, false, 'local');
-    await git.add('-A');
-    const out = await git.commit(b.message).catch((e) => fail(400, 'commit_failed', { message: String(e.message).slice(0, 200) }));
+    if (!fs.existsSync(path.join(p.dir, '.git'))) await gitInit(p.dir).catch((e) => fail(400, 'commit_failed', { message: e.message }));
+    // The commit identity is the signed-in user's, passed on the command line: no repository config is written.
+    const clean = (s) => String(s || '').replace(/[\u0000-\u001f<>]/g, '').slice(0, 200);
+    const identity = { name: clean(req.user.display_name || req.user.username) || 'User', email: clean(req.user.email) || 'user@localhost' };
+    const out = await gitCommit(p.dir, b.message, identity).catch((e) => { if (e instanceof GitError) fail(400, 'commit_failed', { message: e.message.slice(0, 200) }); throw e; });
     await audit(req.user.id, 'git.commit', p.name, { commit: out.commit });
     res.json({ commit: out.commit, summary: out.summary });
   });
@@ -279,8 +277,7 @@ export function projectsRouter() {
     const p = await getProject(req), b = validate(z.object({ remoteUrl: z.string().max(1000), branch: z.string().regex(/^[\w./-]{1,100}$/).default('main'), token: z.string().max(500).optional() }), req.body);
     await assertSafeUrl(b.remoteUrl);
     // Token is supplied per-request via an HTTP header and never persisted or written to .git/config.
-    const git = safeGit(p.dir, { token: b.token });
-    const out = await git.raw(['push', b.remoteUrl, `HEAD:refs/heads/${b.branch}`]).catch((e) => fail(400, 'push_failed', { message: String(e.message).replace(b.token || '\0', '***').slice(0, 300) }));
+    const out = await gitPush(p.dir, b.remoteUrl, b.branch, b.token).catch((e) => { if (e instanceof GitError) fail(400, 'push_failed', { message: e.message.slice(0, 300) }); throw e; });
     await audit(req.user.id, 'git.push', p.name, { remote: b.remoteUrl, branch: b.branch });
     res.json({ ok: true, output: out.slice(0, 500) });
   });
